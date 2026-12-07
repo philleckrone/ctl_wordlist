@@ -1,0 +1,12 @@
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\CTLSpellingMarker.exe
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\CTLSpellingMarker.pdb
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\mscorlib.dll
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\es\mscorlib.resources.dll
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\normidna.nlp
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\normnfc.nlp
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\normnfd.nlp
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\normnfkc.nlp
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\bin\Release\normnfkd.nlp
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\obj\Release\SpellingMarker.csprojResolveAssemblyReference.cache
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\obj\Release\CTLSpellingMarker.exe
+C:\ClaudeCode Projects\CTL_Wordlist\SpellingMarker\obj\Release\CTLSpellingMarker.pdb
