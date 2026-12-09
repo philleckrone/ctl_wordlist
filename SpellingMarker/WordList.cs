@@ -23,6 +23,14 @@ namespace CtlSpellingMarker
         public string FirstRef;   // e.g. "MRK 1:4"
         public string Unicode;    // the word in Unicode (NFC)
         public string Lower { get { return Word.ToLowerInvariant(); } }  // SpellingStatus.xml's Word
+        public List<int> Places = new List<int>();  // indices into the verse list, each verse once
+    }
+
+    /// <summary>One verse's text, for the concordance: markers taken out, as the words are read.</summary>
+    public sealed class Verse
+    {
+        public string Ref;        // e.g. "MRK 1:4"
+        public string Text;
     }
 
     /// <summary>How the project's characters are read (TECkit map for an ANSI project).</summary>
@@ -291,6 +299,7 @@ namespace CtlSpellingMarker
         {
             public int Count;
             public string First;
+            public readonly List<int> Places = new List<int>();
             public readonly List<string> FormOrder = new List<string>();
             public readonly Dictionary<string, int> Forms = new Dictionary<string, int>();
         }
@@ -329,8 +338,24 @@ namespace CtlSpellingMarker
             return files;
         }
 
+        /// <summary>The identity of a word as written: how Read groups its forms.</summary>
+        public static string IdOf(string w, TextConv tx)
+        {
+            if (!tx.Ansi) w = Nfc(w);
+            return Nfc(tx.Uni(w)).ToLowerInvariant();
+        }
+
+        private static readonly Regex Spaces = new Regex(@"\s+");
+
         public static List<WordRow> Read(string folder, TextConv tx, Action<string> progress)
         {
+            List<Verse> verses;
+            return Read(folder, tx, progress, out verses);
+        }
+
+        public static List<WordRow> Read(string folder, TextConv tx, Action<string> progress, out List<Verse> verses)
+        {
+            verses = new List<Verse>();
             var idents = new Dictionary<string, Ident>();
             foreach (string path in BookFiles(folder))
             {
@@ -358,6 +383,16 @@ namespace CtlSpellingMarker
                         }
                         foreach (Regex rx in Remove) part = rx.Replace(part, " ");
                         part = Marker.Replace(part, " ");
+                        string clean = Spaces.Replace(part, " ").Trim();
+                        if (clean.Length > 0)
+                        {
+                            string vref = book + " " + chap + ":" + verse;
+                            if (verses.Count == 0 || verses[verses.Count - 1].Ref != vref)
+                                verses.Add(new Verse { Ref = vref, Text = clean });
+                            else
+                                verses[verses.Count - 1].Text += " " + clean;
+                        }
+                        int vi = verses.Count - 1;
                         foreach (Match wm in tx.WordRe.Matches(part))
                         {
                             string w = wm.Value;
@@ -370,6 +405,7 @@ namespace CtlSpellingMarker
                                 idents[id] = it;
                             }
                             it.Count++;
+                            if (it.Places.Count == 0 || it.Places[it.Places.Count - 1] != vi) it.Places.Add(vi);
                             int n;
                             if (!it.Forms.TryGetValue(w, out n)) it.FormOrder.Add(w);
                             it.Forms[w] = n + 1;
@@ -393,7 +429,7 @@ namespace CtlSpellingMarker
                 rows.Add(new KeyValuePair<SortKey, WordRow>(sk, new WordRow
                 {
                     Key = key, Shown = ShownKey(final, tx), Final = final, Ending = ending, Word = word,
-                    Count = it.Count, FirstRef = it.First, Unicode = Nfc(tx.Uni(word)),
+                    Count = it.Count, FirstRef = it.First, Unicode = Nfc(tx.Uni(word)), Places = it.Places,
                 }));
             }
             rows.Sort((x, y) => CompareKeys(x.Key, y.Key));

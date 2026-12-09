@@ -66,6 +66,17 @@ public static class LvText {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll")] static extern bool IsWow64Process(IntPtr p, out bool wow);
 
+    /// <summary>A list box's line (LB_GETTEXT; Windows copies the text between processes).</summary>
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, StringBuilder l);
+    public static int LbCount(IntPtr lb) { return (int)SendMessage(lb, 0x018B, IntPtr.Zero, IntPtr.Zero); }
+    public static string LbText(IntPtr lb, int i) {
+        int n = (int)SendMessage(lb, 0x018A, (IntPtr)i, IntPtr.Zero);
+        if (n < 0) return null;
+        var sb = new StringBuilder(n + 1);
+        SendMessage(lb, 0x0189, (IntPtr)i, sb);
+        return sb.ToString();
+    }
+
     public static int Count(IntPtr lv) { return (int)SendMessage(lv, 0x1004, IntPtr.Zero, IntPtr.Zero); }
     public static bool Ticked(IntPtr lv, int i) { return (((int)SendMessage(lv, 0x102C, (IntPtr)i, (IntPtr)0xF000)) >> 12) == 2; }
 
@@ -127,6 +138,23 @@ public static class LvText {
         Click(h, x, y);
         PostMessage(h, 0x0203, (IntPtr)1, XY(x, y));   // WM_LBUTTONDBLCLK
         PostMessage(h, 0x0202, IntPtr.Zero, XY(x, y));
+    }
+
+    /// <summary>Selects and focuses ONLY that row, as a plain click does.</summary>
+    public static void SelectOnly(IntPtr lv, int i) { SetState(lv, -1, 0, 0x2); Select(lv, i); }
+    static void SetState(IntPtr lv, int i, int state, int mask) {
+        uint pid; GetWindowThreadProcessId(lv, out pid);
+        IntPtr p = OpenProcess(0x0008 | 0x0010 | 0x0020, false, pid);
+        IntPtr mem = VirtualAllocEx(p, IntPtr.Zero, (IntPtr)96, 0x3000, 0x04);
+        try {
+            byte[] b = new byte[96];
+            BitConverter.GetBytes(0x0008).CopyTo(b, 0);
+            BitConverter.GetBytes(state).CopyTo(b, 12);
+            BitConverter.GetBytes(mask).CopyTo(b, 16);
+            IntPtr done;
+            WriteProcessMemory(p, mem, b, (IntPtr)b.Length, out done);
+            SendMessage(lv, 0x102B, (IntPtr)i, mem);
+        } finally { VirtualFreeEx(p, mem, IntPtr.Zero, 0x8000); CloseHandle(p); }
     }
 
     /// <summary>Selects and focuses a row (LVM_SETITEMSTATE, LVIS_SELECTED | LVIS_FOCUSED).</summary>
@@ -225,6 +253,17 @@ function Answer($dlg, $id) {
     $text
 }
 
+# The SantaFe focus reference (what Paratext is told to show); put back at the end.
+$focusKey = 'HKCU:\Software\SantaFe\Focus\ScriptureReference'
+function FocusRef { try { (Get-ItemProperty $focusKey -ErrorAction Stop).'(default)' } catch { $null } }
+function PlainRef($r) {
+    if ($r -notmatch '^([A-Z0-9]{3}) (\d+):(\d+)') { return $null }
+    $c = [int]$Matches[2]; $v = [int]$Matches[3]
+    if ($c -eq 0) { $c = 1; $v = 0 }
+    "$($Matches[1]) ${c}:$v"
+}
+$focusBefore = FocusRef
+
 # ---- scratch copy
 New-Item -ItemType Directory -Force $Out | Out-Null
 $work = Join-Path $env:TEMP ('ctlsm_' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -260,6 +299,51 @@ try {
     WaitFor 'group words' { [LvText]::Count($words) -gt 0 } 10 | Out-Null
     Start-Sleep -Milliseconds 300
     $wordNames = @(0..([LvText]::Count($words) - 1) | ForEach-Object { [LvText]::ItemText($words, $_, 1) })
+
+    # ---- concordance: the verses of the clicked word
+    $lbE = WaitFor 'concordance' { $win.FindAll($TS::Descendants, $P) | Where-Object { $_.Current.ClassName -like '*LISTBOX*' } | Select-Object -First 1 } 10
+    $conc = [IntPtr]$lbE.Current.NativeWindowHandle
+    Check 'concordance empty before a word is clicked' ([LvText]::LbCount($conc) -eq 0) "$([LvText]::LbCount($conc))"
+    foreach ($wi in 0, ($wordNames.Count - 1)) {
+        [LvText]::Select($words, $wi)
+        $w = $wordNames[$wi]
+        $times = [int][LvText]::ItemText($words, $wi, 3); $first = [LvText]::ItemText($words, $wi, 4)
+        WaitFor "concordance of $w" { [LvText]::LbCount($conc) -gt 0 -and ([LvText]::LbText($conc, 0)).Split("`t")[0] -eq $first } 10 | Out-Null
+        $lines = @(0..([LvText]::LbCount($conc) - 1) | ForEach-Object { [LvText]::LbText($conc, $_) })
+        $refs = @($lines | ForEach-Object { $_.Split("`t")[0] })
+        $noWord = @($lines | Where-Object { $_.Split("`t")[1] -notmatch [regex]::Escape($w) })
+        Check "concordance of '$w': 1 to $times verses" ($lines.Count -ge 1 -and $lines.Count -le $times) "$($lines.Count)"
+        Check "concordance of '$w' starts at the first place" ($refs[0] -eq $first) "$($refs[0]) / $first"
+        Check "concordance of '$w': each verse once" (@($refs | Select-Object -Unique).Count -eq $refs.Count)
+        Check "concordance of '$w': the word in every verse" ($noWord.Count -eq 0) ($noWord | Select-Object -First 2)
+    }
+    [W]::Shot([IntPtr]$win.Current.NativeWindowHandle, (Join-Path $Out '00_concordance.png'))
+
+    # ---- go to a verse in Paratext: double-click a line, Enter on another (SantaFe focus key)
+    [LvText]::Select($syll, $(if ($target -gt 0) { 0 } else { 1 })); Start-Sleep -Milliseconds 300
+    [LvText]::Select($syll, $target); Start-Sleep -Milliseconds 400
+    $wi = -1
+    for ($i = 0; $i -lt $wordNames.Count; $i++) { if ([int][LvText]::ItemText($words, $i, 3) -ge 2) { $wi = $i; break } }
+    if ($wi -lt 0) { $wi = 0 }
+    [LvText]::SelectOnly($words, $wi)
+    $first = [LvText]::ItemText($words, $wi, 4)
+    WaitFor 'concordance of the go-to word' { [LvText]::LbCount($conc) -gt 0 -and ([LvText]::LbText($conc, 0)).Split("`t")[0] -eq $first } 10 | Out-Null
+    $h = [int][LvText]::SendMessage($conc, 0x01A1, [IntPtr]0, [IntPtr]::Zero)          # LB_GETITEMHEIGHT
+    $line = [LvText]::LbText($conc, 0); $want = PlainRef $line.Split("`t")[0]
+    [LvText]::DoubleClick($conc, 60, [int]($h * 0.5))
+    $got = WaitFor 'reference sent (double-click)' { $g = FocusRef; if ($g -eq $want) { $g } } 10
+    Check 'double-click on a verse sends it to Paratext' ($got -eq $want) "$got / $want"
+    $status = WaitFor 'status' { $s = StatusText $win; if ($s -match [regex]::Escape($want)) { $s } } 10
+    Check 'status says the verse was sent' ($status -match [regex]::Escape($want)) $status
+    if ([LvText]::LbCount($conc) -ge 2) {
+        [LvText]::SendMessage($conc, 0x0186, [IntPtr]1, [IntPtr]::Zero) | Out-Null       # LB_SETCURSEL
+        $line = [LvText]::LbText($conc, 1); $want = PlainRef $line.Split("`t")[0]
+        [W]::PostMessage($conc, 0x0100, [IntPtr]0x0D, [IntPtr]1) | Out-Null               # WM_KEYDOWN Enter
+        $got = WaitFor 'reference sent (Enter)' { $g = FocusRef; if ($g -eq $want) { $g } } 10
+        Check 'Enter on a verse sends it to Paratext' ($got -eq $want) "$got / $want"
+    }
+    [LvText]::Select($syll, $(if ($target -gt 0) { 0 } else { 1 })); Start-Sleep -Milliseconds 300
+    [LvText]::Select($syll, $target); Start-Sleep -Milliseconds 400
     Write-Host "      group '$([LvText]::ItemText($syll, $target, 0))': $($wordNames -join ', ')"
     $unknownN = [int][LvText]::ItemText($syll, $target, 2)
     $combo = Combo $win
@@ -302,6 +386,8 @@ try {
     Check 'Yes closes the program' $proc.HasExited
     Check 'closing did not save' ([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $proj 'SpellingStatus.xml'))) -eq [Convert]::ToBase64String($orig) -and -not (Test-Path (Join-Path $proj 'SpellingStatus.bak')))
     Check 'pending.txt kept' (Test-Path $pendingFile)
+    $cl = @(Get-Content $env:CTLSM_SETTINGS | Where-Object { $_ -match '^concordance=(\d+)$' })
+    Check 'concordance height remembered' ($cl.Count -eq 1 -and [int]($cl[0].Split('=')[1]) -gt 50) ($cl -join ',')
 
     # ---- 3. reopen: the marks come back
     $proc = Start-Process $Exe -ArgumentList "`"$proj`"" -PassThru
@@ -329,6 +415,7 @@ try {
 }
 finally {
     if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+    if ($focusBefore -ne $null) { Set-ItemProperty $focusKey '(default)' $focusBefore }
     Remove-Item Env:CTLSM_NOPTCHECK, Env:CTLSM_SETTINGS -ErrorAction SilentlyContinue
 }
 if ($script:fails -eq 0) { Write-Host 'ALL PASSED'; Remove-Item $work -Recurse -Force } else { Write-Host "$($script:fails) FAILED (work folder $work)"; exit 1 }

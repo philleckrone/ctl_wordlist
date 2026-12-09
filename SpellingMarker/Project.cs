@@ -115,6 +115,7 @@ namespace CtlSpellingMarker
         public string ProjectDir = "";
         public float ListSize = 0;     // 0 = the project's font size
         public int SplitterAt = 0;
+        public int ConcordanceAt = 0;       // height of the concordance pane (0 = a third of the window)
         public string WordFilter = "all";   // all / unknown / correct / incorrect (the Show box)
 
         public static string FilePath
@@ -146,6 +147,7 @@ namespace CtlSpellingMarker
                              System.Globalization.CultureInfo.InvariantCulture, out f)) s.ListSize = f;
                     else if (k == "splitter" && int.TryParse(v, out i)) s.SplitterAt = i;
                     else if (k == "filter") s.WordFilter = v;
+                    else if (k == "concordance" && int.TryParse(v, out i)) s.ConcordanceAt = i;
                 }
             }
             catch (Exception) { }
@@ -163,6 +165,7 @@ namespace CtlSpellingMarker
                     "size=" + ListSize.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     "splitter=" + SplitterAt,
                     "filter=" + WordFilter,
+                    "concordance=" + ConcordanceAt,
                 }, new UTF8Encoding(false));
             }
             catch (Exception) { }

@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace CtlSpellingMarker
 {
@@ -36,10 +39,19 @@ namespace CtlSpellingMarker
         private TextBox txtFind;
         private CheckBox chkUnknownOnly;
         private ComboBox cboShow;
-        private string emptyNote;   // shown in the status line when the filter leaves no words
+        private string emptyNote;
+        private string goToNote;    // shown in the status line after a verse is sent to Paratext   // shown in the status line when the filter leaves no words
         private static readonly string[] FilterKeys = { "all", "unknown", "correct", "incorrect" };
         private ListView lvGroups, lvWords;
-        private SplitContainer split;
+        private SplitContainer split, wordSplit;
+        private ListBox lbConc;
+        private Label lblConc, lblConcWord;
+        private Timer concTimer;
+        private TextConv tx;
+        private List<Verse> verses;
+        private WordRow concRow;
+        private string concId;
+        private Font uiListFont;
         private Timer paratextTimer;
         private Font listFont, listBold, symbolFont, symbolBold;
 
@@ -149,11 +161,16 @@ namespace CtlSpellingMarker
             split.Panel1.Controls.Add(left);
 
             // Right: the group's words and the buttons.
-            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            // The words, buttons and hint on top; the concordance of the clicked word below.
+            wordSplit = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal,
+                                             SplitterWidth = 8, FixedPanel = FixedPanel.Panel2, Name = "WordSplit" };
+            var wordsTop = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+            wordsTop.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            wordsTop.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            wordsTop.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             lblGroup = new Label { AutoSize = true, Font = new Font("Segoe UI", 13f, FontStyle.Bold),
                                    Margin = new Padding(3, 3, 3, 6), Text = "2. Select words" };
             var showLabel = new Label { AutoSize = true, Text = "Show:", Font = new Font("Segoe UI", 12f),
@@ -184,7 +201,7 @@ namespace CtlSpellingMarker
             lvWords.Columns.Add("Times", -2, HorizontalAlignment.Right);
             lvWords.Columns.Add("First place");
             lvWords.Columns.Add("Correction");
-            lvWords.SelectedIndexChanged += delegate { UpdateButtons(); };
+            lvWords.SelectedIndexChanged += delegate { UpdateButtons(); concTimer.Stop(); concTimer.Start(); };
             lvWords.Resize += delegate { if (symbolBold != null && lvWords.Columns.Count == 6) SizeColumns(); };
             lvWords.KeyDown += WordsKeyDown;
             var menu = new ContextMenuStrip();
@@ -194,7 +211,7 @@ namespace CtlSpellingMarker
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Type correction...", null, delegate { TypeCorrection(); });
             lvWords.ContextMenuStrip = menu;
-            right.Controls.Add(lvWords, 0, 1);
+            wordsTop.Controls.Add(lvWords, 0, 0);
 
             var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true,
                                                 Margin = new Padding(0, 8, 0, 0) };
@@ -213,14 +230,48 @@ namespace CtlSpellingMarker
                                          Margin = new Padding(6) };
             btnCorrection.Click += delegate { TypeCorrection(); };
             buttons.Controls.AddRange(new Control[] { btnCorrect, btnIncorrect, btnUnknown, btnAll, btnCorrection });
-            right.Controls.Add(buttons, 0, 2);
-            right.Controls.Add(new Label
+            wordsTop.Controls.Add(buttons, 0, 1);
+            wordsTop.Controls.Add(new Label
             {
                 AutoSize = true, ForeColor = Color.DimGray, Margin = new Padding(3, 4, 3, 0),
                 Text = "3. Click Correct, Incorrect or Unknown. Hold Ctrl and click to select several words. "
                      + "Changed words are shown in bold on a yellow background until you save.",
-            }, 0, 3);
+            }, 0, 2);
+            wordSplit.Panel1.Controls.Add(wordsTop);
+
+            var bottom = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            bottom.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            lblConc = new Label { AutoSize = true, Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+                                  Margin = new Padding(3, 6, 3, 4), Name = "ConcordanceTitle",
+                                  Text = "Click a word above to see the verses where it is used." };
+            lblConcWord = new Label { AutoSize = true, Margin = new Padding(3, 2, 3, 4), Name = "ConcordanceWord" };
+            var concRowPanel = new FlowLayoutPanel { AutoSize = true, WrapContents = true, Dock = DockStyle.Fill,
+                                                     Margin = new Padding(0) };
+            concRowPanel.Controls.AddRange(new Control[] { lblConc, lblConcWord });
+            bottom.Controls.Add(concRowPanel, 0, 0);
+            lbConc = new ListBox { Dock = DockStyle.Fill, DrawMode = DrawMode.OwnerDrawFixed, Name = "Concordance",
+                                   IntegralHeight = false, HorizontalScrollbar = false };
+            lbConc.DrawItem += DrawConcLine;
+            lbConc.MouseDoubleClick += (o, e) =>
+            {
+                // Only when the double-click is on a line, not on the empty space below the last one.
+                int i = lbConc.IndexFromPoint(e.Location);
+                if (i >= 0 && i == lbConc.SelectedIndex) GoToVerse(((ConcLine)lbConc.Items[i]).Verse);
+            };
+            lbConc.KeyDown += (o, e) =>
+            {
+                if (e.KeyCode != Keys.Enter || lbConc.SelectedIndex < 0) return;
+                e.Handled = e.SuppressKeyPress = true;
+                GoToVerse(((ConcLine)lbConc.Items[lbConc.SelectedIndex]).Verse);
+            };
+            lbConc.Resize += delegate { lbConc.Invalidate(); };
+            bottom.Controls.Add(lbConc, 0, 1);
+            wordSplit.Panel2.Controls.Add(bottom);
+            right.Controls.Add(wordSplit, 0, 1);
             split.Panel2.Controls.Add(right);
+            concTimer = new Timer { Interval = 150 };
+            concTimer.Tick += delegate { concTimer.Stop(); ShowConcordance(); };
 
             lblStatus = new Label { AutoSize = true, Font = new Font("Segoe UI", 12f), Margin = new Padding(3, 8, 3, 0),
                                     Name = "Status" };
@@ -264,6 +315,11 @@ namespace CtlSpellingMarker
             symbolBold = new Font(SymbolFont, size * 0.8f, FontStyle.Bold);
             lvGroups.Font = listFont;
             lvWords.Font = listFont;
+            lblConcWord.Font = listBold;
+            uiListFont = new Font("Segoe UI", Math.Max(10f, size * 0.75f));
+            lbConc.Font = listFont;
+            lbConc.ItemHeight = Math.Max(listBold.Height, uiListFont.Height) + 6;
+            lbConc.Invalidate();
             txtFind.Font = new Font(project.FontName, Math.Max(12, size * 0.8f));
             if (groups != null)
             {
@@ -332,12 +388,12 @@ namespace CtlSpellingMarker
             UseWaitCursor = true;
             try
             {
-                var tx = new TextConv(project.MapFile);
+                tx = new TextConv(project.MapFile);
                 rows = WordList.Read(project.Dir, tx, name =>
                 {
                     lblStatus.Text = "Reading " + name + "...";
                     lblStatus.Refresh();
-                });
+                }, out verses);
                 groups = new List<Group>();
                 var byKey = new Dictionary<string, Group>();
                 foreach (WordRow r in rows)
@@ -374,6 +430,9 @@ namespace CtlSpellingMarker
                      + SystemInformation.VerticalScrollBarWidth + 30;
             int at = settings.SplitterAt > 0 ? settings.SplitterAt : need;
             if (at > 100 && at < split.Width - 300) split.SplitterDistance = at;
+            int conc = settings.ConcordanceAt > 0 ? settings.ConcordanceAt : wordSplit.Height / 3;
+            int dist = wordSplit.Height - wordSplit.SplitterWidth - conc;
+            if (conc >= 80 && dist >= 150) wordSplit.SplitterDistance = dist;
             if (lvGroups.Items.Count > 0) lvGroups.Items[0].Selected = true;
             UpdateStatus();
         }
@@ -467,6 +526,188 @@ namespace CtlSpellingMarker
             lvWords.EndUpdate();
             UpdateButtons();
             UpdateStatus();
+            concTimer.Stop();
+            ShowConcordance();
+        }
+
+        // ---------------------------------------------------------------- concordance
+
+        /// <summary>One line of the concordance; its text (reference, tab, verse) is what other
+        /// programs read with LB_GETTEXT.</summary>
+        private sealed class ConcLine
+        {
+            public Verse Verse;
+            public override string ToString() { return Verse.Ref + "\t" + Verse.Text; }
+        }
+
+        /// <summary>The verses of the word clicked last (the focused one when several are selected).</summary>
+        private void ShowConcordance()
+        {
+            WordRow w = null;
+            if (lvWords.FocusedItem != null && lvWords.FocusedItem.Selected) w = (WordRow)lvWords.FocusedItem.Tag;
+            else if (lvWords.SelectedItems.Count > 0) w = (WordRow)lvWords.SelectedItems[0].Tag;
+            if (w == concRow && (w == null || lbConc.Items.Count > 0)) return;
+            concRow = w;
+            if (goToNote != null)
+            {
+                goToNote = null;
+                if (rows != null) UpdateStatus();
+            }
+            lbConc.BeginUpdate();
+            lbConc.Items.Clear();
+            if (w == null || verses == null)
+            {
+                concId = null;
+                lblConc.Text = "Click a word above to see the verses where it is used.";
+                lblConcWord.Text = "";
+            }
+            else
+            {
+                concId = WordList.IdOf(w.Word, tx);
+                var lines = new object[w.Places.Count];
+                for (int i = 0; i < lines.Length; i++) lines[i] = new ConcLine { Verse = verses[w.Places[i]] };
+                lbConc.Items.AddRange(lines);
+                lblConc.Text = string.Format("{0} verse{1} where this word is used (double-click a verse to see it in Paratext):",
+                                             lines.Length, lines.Length == 1 ? "" : "s");
+                lblConcWord.Text = w.Word;
+            }
+            lbConc.EndUpdate();
+        }
+
+        // ---------------------------------------------------------------- go to in Paratext
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterWindowMessage(string name);
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+        private static readonly Regex RefRe = new Regex(@"^([A-Z0-9]{3}) ([0-9]+):([0-9]+)");
+
+        /// <summary>The reference Paratext is sent for a verse: a bridge's first verse; an
+        /// introduction (chapter 0) as the start of chapter 1.</summary>
+        public static string PlainRef(string vref)
+        {
+            Match m = RefRe.Match(vref);
+            if (!m.Success) return null;
+            int c = int.Parse(m.Groups[2].Value), v = int.Parse(m.Groups[3].Value);
+            if (c == 0) { c = 1; v = 0; }
+            return m.Groups[1].Value + " " + c + ":" + v;
+        }
+
+        /// <summary>Moves Paratext to the verse through SantaFe focus sharing, as the CMS reports'
+        /// ptxgoto links do (CMS\ptx_goto\ParatextGoTo): the reference goes to
+        /// HKCU\Software\SantaFe\Focus\ScriptureReference, then "SantaFeFocus" is broadcast.</summary>
+        private void GoToVerse(Verse v)
+        {
+            string r = PlainRef(v.Ref);
+            if (r == null) return;
+            try
+            {
+                using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\SantaFe\Focus\ScriptureReference"))
+                    k.SetValue("", r);
+                uint msg = RegisterWindowMessage("SantaFeFocus");
+                if (msg != 0) PostMessage(new IntPtr(0xffff), msg, new IntPtr(1), IntPtr.Zero);
+                goToNote = Project.ParatextRunning()
+                    ? "Sent " + r + " to Paratext."
+                    : "Paratext is not open. Open Paratext to see " + r + " there.";
+            }
+            catch (Exception ex)
+            {
+                goToNote = "Could not send " + r + " to Paratext: " + ex.Message;
+            }
+            UpdateStatus();
+        }
+
+        private const TextFormatFlags ConcFlags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine
+            | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping;
+
+        /// <summary>The verse's text split into pieces: (text, is the word).</summary>
+        private List<KeyValuePair<string, bool>> Pieces(string text)
+        {
+            var list = new List<KeyValuePair<string, bool>>();
+            int at = 0;
+            foreach (System.Text.RegularExpressions.Match m in tx.WordRe.Matches(text))
+            {
+                if (WordList.IdOf(m.Value, tx) != concId) continue;
+                if (m.Index > at) list.Add(new KeyValuePair<string, bool>(text.Substring(at, m.Index - at), false));
+                list.Add(new KeyValuePair<string, bool>(m.Value, true));
+                at = m.Index + m.Length;
+            }
+            if (at < text.Length) list.Add(new KeyValuePair<string, bool>(text.Substring(at), false));
+            return list;
+        }
+
+        private int TextWidth(Graphics g, string s, Font f)
+        {
+            if (s.Length == 0) return 0;
+            return TextRenderer.MeasureText(g, s, f, new Size(int.MaxValue, int.MaxValue), ConcFlags).Width;
+        }
+
+        /// <summary>Paratext's Wordlist style: the reference, then the verse with the word's first
+        /// place at the middle and every place of the word in bold.</summary>
+        private void DrawConcLine(object sender, DrawItemEventArgs e)
+        {
+            e.DrawBackground();
+            if (e.Index < 0 || e.Index >= lbConc.Items.Count) return;
+            var line = (ConcLine)lbConc.Items[e.Index];
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            Color fore = sel ? SystemColors.HighlightText : lbConc.ForeColor;
+            Color wordColor = sel ? SystemColors.HighlightText : Blue;
+            Rectangle r = e.Bounds;
+            Graphics g = e.Graphics;
+            int refWidth = TextWidth(g, "MMM 000:000", uiListFont) + 16;
+            TextRenderer.DrawText(g, line.Verse.Ref, uiListFont, new Rectangle(r.X + 6, r.Y, refWidth, r.Height),
+                                  sel ? fore : Color.DimGray, ConcFlags);
+            int x0 = r.X + 6 + refWidth;
+            int centre = x0 + (r.Right - x0) * 2 / 5;
+            g.SetClip(new Rectangle(x0, r.Y, r.Right - x0, r.Height));
+            try
+            {
+                List<KeyValuePair<string, bool>> pieces = Pieces(line.Verse.Text);
+                int first = pieces.FindIndex(p => p.Value);
+                if (first < 0) first = 0;
+                // Left of the first place: keep only as much as fits before the middle.
+                var left = new List<KeyValuePair<string, bool>>();
+                int leftWidth = 0;
+                for (int i = first - 1; i >= 0; i--)
+                {
+                    KeyValuePair<string, bool> p = pieces[i];
+                    int w = TextWidth(g, p.Key, p.Value ? listBold : listFont);
+                    if (leftWidth + w > centre - x0 && !p.Value)
+                    {
+                        // Cut from the start of this piece, a word at a time, so it fits.
+                        string t = p.Key;
+                        while (t.Length > 0 && leftWidth + TextWidth(g, t, listFont) > centre - x0)
+                        {
+                            int sp = t.IndexOf(' ', 1);
+                            t = sp < 0 ? "" : t.Substring(sp);
+                        }
+                        if (t.Length > 0)
+                        {
+                            left.Insert(0, new KeyValuePair<string, bool>(t, false));
+                            leftWidth += TextWidth(g, t, listFont);
+                        }
+                        break;
+                    }
+                    left.Insert(0, p);
+                    leftWidth += w;
+                    if (leftWidth > centre - x0) break;
+                }
+                int x = centre - leftWidth;
+                var draw = new List<KeyValuePair<string, bool>>(left);
+                for (int i = first; i < pieces.Count; i++) draw.Add(pieces[i]);
+                foreach (KeyValuePair<string, bool> p in draw)
+                {
+                    if (x > r.Right) break;
+                    Font f = p.Value ? listBold : listFont;
+                    int w = TextWidth(g, p.Key, f);
+                    TextRenderer.DrawText(g, p.Key, f, new Rectangle(x, r.Y, w + 2, r.Height),
+                                          p.Value ? wordColor : fore, ConcFlags);
+                    x += w;
+                }
+            }
+            finally { g.ResetClip(); }
+            e.DrawFocusRectangle();
         }
 
         private void PaintItem(ListViewItem it)
@@ -569,6 +810,7 @@ namespace CtlSpellingMarker
                 : string.Format("{0} change{1} not saved yet. Close Paratext, then click \"Save to Paratext\".",
                                 n, n == 1 ? "" : "s");
             if (emptyNote != null) lblStatus.Text = emptyNote + "   " + lblStatus.Text;
+            if (goToNote != null) lblStatus.Text = goToNote + "   " + lblStatus.Text;
         }
 
         private void UpdateParatextBanner()
@@ -648,6 +890,7 @@ namespace CtlSpellingMarker
             if (groups != null)
             {
                 settings.SplitterAt = split.SplitterDistance;
+                settings.ConcordanceAt = wordSplit.Panel2.Height;
                 settings.Save();
             }
             paratextTimer.Stop();

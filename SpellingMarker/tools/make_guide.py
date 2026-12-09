@@ -24,6 +24,9 @@ BODY = [
     ('n', 'Open Paratext again.'),
     ('h', 'Good to know'),
     ('b', 'Words you changed are shown in bold on a yellow background until you save.'),
+    ('b', 'To see how a word is used, click it: the box below the word list shows every verse '
+          'where it is used, with the word in blue bold. If Paratext is open, double-click a verse '
+          'to go to it there. You can drag the bar above that box.'),
     ('b', 'To see only the words still to do, choose "Unknown" in the Show box above the word list.'),
     ('b', 'You can stop at any time. If you close the program without saving, it warns you. '
           'Your marks are kept and come back the next time you open it.'),
